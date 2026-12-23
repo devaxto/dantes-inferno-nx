@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -45,6 +46,10 @@ bool ok(XrResult result, const char* what) {
   X(xrCreateVulkanInstanceKHR)           \
   X(xrGetVulkanGraphicsDevice2KHR)       \
   X(xrCreateVulkanDeviceKHR)             \
+  X(xrGetVulkanGraphicsRequirementsKHR)  \
+  X(xrGetVulkanInstanceExtensionsKHR)    \
+  X(xrGetVulkanDeviceExtensionsKHR)      \
+  X(xrGetVulkanGraphicsDeviceKHR)        \
   X(xrCreateSession)                     \
   X(xrDestroySession)                    \
   X(xrBeginSession)                      \
@@ -126,6 +131,10 @@ std::mutex s_pad_mutex;
 dante_vr::Touch s_touch;
 dante_vr::Pose s_head;
 bool s_pad_valid = false;
+
+bool s_attached = false;
+std::vector<std::string> s_instance_extensions;
+std::vector<std::string> s_device_extensions;
 
 bool load_loader() {
   x.library = dlopen("libopenxr_loader.so", RTLD_NOW | RTLD_LOCAL);
@@ -436,13 +445,47 @@ int64_t choose_format(VkFormat source) {
   for (int64_t format : formats) {
     if (format == int64_t(source)) return format;
   }
+  const int64_t preferred[] = {VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_UNORM,
+                               VK_FORMAT_B8G8R8A8_SRGB};
+  for (int64_t want : preferred) {
+    for (int64_t format : formats) {
+      if (format == want) return format;
+    }
+  }
   return formats.empty() ? int64_t(source) : formats.front();
+}
+
+void split_extensions(const char* text, std::vector<std::string>& out) {
+  out.clear();
+  if (!text) return;
+  const char* start = text;
+  while (*start) {
+    while (*start == ' ') ++start;
+    if (!*start) break;
+    const char* end = start;
+    while (*end && *end != ' ') ++end;
+    out.emplace_back(start, end);
+    start = end;
+  }
+}
+
+bool load_instance_extensions(std::vector<std::string>& out) {
+  uint32_t size = 0;
+  if (!ok(x.xrGetVulkanInstanceExtensionsKHR(s_instance, s_system, 0, &size, nullptr),
+          "xrGetVulkanInstanceExtensionsKHR"))
+    return false;
+  std::string text(size, '\0');
+  if (!ok(x.xrGetVulkanInstanceExtensionsKHR(s_instance, s_system, size, &size, text.data()),
+          "xrGetVulkanInstanceExtensionsKHR"))
+    return false;
+  split_extensions(text.c_str(), out);
+  return true;
 }
 
 }  // namespace
 
-bool begin(JavaVM* vm, jobject activity) {
-  if (s_instance) return true;
+bool begin_with(JavaVM* vm, jobject activity, bool attach) {
+  if (s_instance) return s_attached == attach;
   if (!vm || !activity || !load_loader()) return false;
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) {
@@ -461,15 +504,16 @@ bool begin(JavaVM* vm, jobject activity) {
   std::vector<XrExtensionProperties> available(count, {XR_TYPE_EXTENSION_PROPERTIES});
   x.xrEnumerateInstanceExtensionProperties(nullptr, count, &count, available.data());
   bool vulkan = false, android = false;
+  const char* vulkan_name = attach ? XR_KHR_VULKAN_ENABLE_EXTENSION_NAME : XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME;
   for (const auto& extension : available) {
-    vulkan |= std::strcmp(extension.extensionName, XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME) == 0;
+    vulkan |= std::strcmp(extension.extensionName, vulkan_name) == 0;
     android |= std::strcmp(extension.extensionName, XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME) == 0;
   }
   if (!vulkan || !android) {
     __android_log_write(ANDROID_LOG_ERROR, kTag, "OpenXR runtime lacks Vulkan or Android instance extensions");
     return false;
   }
-  const char* extensions[] = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME, XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME};
+  const char* extensions[] = {vulkan_name, XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME};
   XrInstanceCreateInfoAndroidKHR android_info{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
   android_info.applicationVM = vm;
   android_info.applicationActivity = s_activity;
@@ -489,18 +533,70 @@ bool begin(JavaVM* vm, jobject activity) {
     shutdown();
     return false;
   }
-  XrGraphicsRequirementsVulkan2KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR};
-  if (!ok(x.xrGetVulkanGraphicsRequirements2KHR(s_instance, s_system, &requirements),
-          "xrGetVulkanGraphicsRequirements2KHR")) {
-    shutdown();
-    return false;
+  if (attach) {
+    XrGraphicsRequirementsVulkanKHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN_KHR};
+    if (!ok(x.xrGetVulkanGraphicsRequirementsKHR(s_instance, s_system, &requirements),
+            "xrGetVulkanGraphicsRequirementsKHR") ||
+        !load_instance_extensions(s_instance_extensions)) {
+      shutdown();
+      return false;
+    }
+  } else {
+    XrGraphicsRequirementsVulkan2KHR requirements{XR_TYPE_GRAPHICS_REQUIREMENTS_VULKAN2_KHR};
+    if (!ok(x.xrGetVulkanGraphicsRequirements2KHR(s_instance, s_system, &requirements),
+            "xrGetVulkanGraphicsRequirements2KHR")) {
+      shutdown();
+      return false;
+    }
   }
+  s_attached = attach;
   create_actions();
-  __android_log_write(ANDROID_LOG_INFO, kTag, "OpenXR instance ready");
+  __android_log_write(ANDROID_LOG_INFO, kTag, attach ? "OpenXR instance ready for the game" : "OpenXR instance ready");
   return true;
 }
 
+bool begin(JavaVM* vm, jobject activity) { return begin_with(vm, activity, false); }
+
+bool begin_attached(JavaVM* vm, jobject activity) { return begin_with(vm, activity, true); }
+
 bool started() { return s_instance != XR_NULL_HANDLE; }
+bool attached() { return s_attached && s_instance != XR_NULL_HANDLE; }
+
+uint32_t instance_extension_count() { return uint32_t(s_instance_extensions.size()); }
+const char* instance_extension(uint32_t index) {
+  return index < s_instance_extensions.size() ? s_instance_extensions[index].c_str() : nullptr;
+}
+
+uint32_t device_extension_count(VkInstance instance) {
+  if (!attached() || !instance || !x.xrGetVulkanDeviceExtensionsKHR) return 0;
+  uint32_t size = 0;
+  if (!ok(x.xrGetVulkanDeviceExtensionsKHR(s_instance, s_system, 0, &size, nullptr),
+          "xrGetVulkanDeviceExtensionsKHR"))
+    return 0;
+  std::string text(size, '\0');
+  if (!ok(x.xrGetVulkanDeviceExtensionsKHR(s_instance, s_system, size, &size, text.data()),
+          "xrGetVulkanDeviceExtensionsKHR"))
+    return 0;
+  split_extensions(text.c_str(), s_device_extensions);
+  return uint32_t(s_device_extensions.size());
+}
+
+const char* device_extension(uint32_t index) {
+  return index < s_device_extensions.size() ? s_device_extensions[index].c_str() : nullptr;
+}
+
+VkPhysicalDevice graphics_device(VkInstance instance) {
+  if (!attached() || !instance || !x.xrGetVulkanGraphicsDeviceKHR) return VK_NULL_HANDLE;
+  VkPhysicalDevice physical = VK_NULL_HANDLE;
+  ok(x.xrGetVulkanGraphicsDeviceKHR(s_instance, s_system, instance, &physical), "xrGetVulkanGraphicsDeviceKHR");
+  return physical;
+}
+
+bool bind_device(VkInstance instance, VkPhysicalDevice physical, VkDevice device, VkQueue queue,
+                 uint32_t queue_family) {
+  if (!attached() || s_session) return s_session != XR_NULL_HANDLE;
+  return create_session(instance, physical, device, queue, queue_family);
+}
 
 VkResult create_vulkan_instance(const VkInstanceCreateInfo& info, VkInstance* instance) {
   XrVulkanInstanceCreateInfoKHR create{XR_TYPE_VULKAN_INSTANCE_CREATE_INFO_KHR};
@@ -544,7 +640,8 @@ bool create_session(VkInstance instance, VkPhysicalDevice physical, VkDevice dev
   pool.queueFamilyIndex = queue_family;
   if (vkCreateCommandPool(device, &pool, nullptr, &s_pool) != VK_SUCCESS) return false;
 
-  XrGraphicsBindingVulkan2KHR binding{XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
+  XrGraphicsBindingVulkanKHR binding{s_attached ? XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR
+                                               : XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
   binding.instance = instance;
   binding.physicalDevice = physical;
   binding.device = device;
@@ -576,13 +673,15 @@ bool create_session(VkInstance instance, VkPhysicalDevice physical, VkDevice dev
 
 bool active() { return s_session != XR_NULL_HANDLE; }
 
-bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
+bool present_from(VkImage source, VkFormat format, uint32_t width, uint32_t height, VkImageLayout layout) {
   if (!s_running.load() || !s_rendering.load() || !source || !width || !height) return false;
   dante_vr::RenderedView view;
   const bool first = dante_vr::rendered_view(view);
 
   std::lock_guard lock(s_queue_mutex);
   if (!s_running.load() || !s_rendering.load()) return false;
+  // The game writes this image on the same queue. Finish that work before the copy changes its layout.
+  if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) vkQueueWaitIdle(s_queue);
   const int64_t swap_format = choose_format(format);
   if (!ensure_swapchain(VkFormat(swap_format), width, height)) return false;
 
@@ -591,14 +690,22 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
   if (!ok(x.xrAcquireSwapchainImage(s_screen.handle, &acquire, &index), "xrAcquireSwapchainImage")) return false;
   XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
   wait.timeout = XR_INFINITE_DURATION;
-  if (!ok(x.xrWaitSwapchainImage(s_screen.handle, &wait), "xrWaitSwapchainImage")) return false;
+  if (!ok(x.xrWaitSwapchainImage(s_screen.handle, &wait), "xrWaitSwapchainImage")) {
+    XrSwapchainImageReleaseInfo drop{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    x.xrReleaseSwapchainImage(s_screen.handle, &drop);
+    return false;
+  }
 
   VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
   alloc.commandPool = s_pool;
   alloc.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
   alloc.commandBufferCount = 1;
   VkCommandBuffer cmd = VK_NULL_HANDLE;
-  if (vkAllocateCommandBuffers(s_device, &alloc, &cmd) != VK_SUCCESS) return false;
+  if (vkAllocateCommandBuffers(s_device, &alloc, &cmd) != VK_SUCCESS) {
+    XrSwapchainImageReleaseInfo drop{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    x.xrReleaseSwapchainImage(s_screen.handle, &drop);
+    return false;
+  }
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
   begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
   vkBeginCommandBuffer(cmd, &begin);
@@ -616,6 +723,10 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &b);
   };
+  const VkImageLayout restore = layout == VK_IMAGE_LAYOUT_UNDEFINED ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : layout;
+  if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+    barrier(source, layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  }
   barrier(target, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT);
   if (swap_format == int64_t(format)) {
     VkImageCopy copy{};
@@ -635,6 +746,9 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
   }
   barrier(target, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
           VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  if (layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {
+    barrier(source, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, restore, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT);
+  }
   vkEndCommandBuffer(cmd);
   VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   submit.commandBufferCount = 1;
@@ -652,6 +766,10 @@ bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
   s_first_person = first;
   s_view = view;
   return true;
+}
+
+bool present(VkImage source, VkFormat format, uint32_t width, uint32_t height) {
+  return present_from(source, format, width, height, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
 }
 
 bool read_pad(dante_vr::Touch& touch) {
@@ -686,6 +804,9 @@ void shutdown() {
   s_running = false;
   if (s_instance) x.xrDestroyInstance(s_instance);
   s_instance = XR_NULL_HANDLE;
+  s_attached = false;
+  s_instance_extensions.clear();
+  s_device_extensions.clear();
   s_have_frame = false;
 }
 

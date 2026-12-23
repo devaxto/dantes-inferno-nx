@@ -40,9 +40,27 @@ cmake --build quest/out/host
 ./quest/out/host/quest_vr_tests
 ```
 
-## Still to attach
+## Game
 
-The Switch renderer draws with deko3d. The Quest needs the game's frame in Vulkan, then `dante_xr::present`.
-The camera hook has to find Dante's view in the recompiled Title Update 2 code and call
-`dante_vr::note_rendered_from_head` after `head_camera`. Until that hook runs, every frame stays on the
-theater screen, including menus and movies.
+The Quest runtime is Hell's Gate 0.8.8, the revision that already builds for Android arm64 with Vulkan.
+That tree has no license file, so the build fetches it and does not copy it into this repository.
+`quest/tools/patch_runtime.py` then hooks the fetched ReXGlue presenter: each 1280x720 guest frame is
+copied into the OpenXR swapchain. Touch controllers are attached as an Xbox pad. The right stick stays
+the dodge.
+
+The APK pack step needs Android build-tools 35. The d8 in build-tools 34 crashes on the SDL classes.
+
+```sh
+quest/tools/build_game.sh
+quest/tools/build_game.sh /path/to/game
+adb install -r quest/out/dante-quest.apk
+```
+
+Without the game folder the same command builds the status APK. On the headset it shows the copy path
+and opens the OpenXR session.
+
+Put `default.xex`, `default.xexp` and the disc files in
+`Android/data/com.devaxto.dantequest/files/game/` on the headset.
+
+Until a camera hook calls `dante_vr::note_rendered_from_head`, every frame stays on the theater screen,
+including menus and movies. Both eyes receive the same image.

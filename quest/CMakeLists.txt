@@ -20,12 +20,24 @@ if(ANDROID)
   target_include_directories(native_app_glue PUBLIC
       ${ANDROID_NDK}/sources/android/native_app_glue)
 
-  add_library(dantequest SHARED
-      src/quest_probe.cpp
-      src/quest_xr.cpp
-      src/quest_vk.cpp
-      src/vr_view.cpp)
-  target_include_directories(dantequest PRIVATE src ${DANTE_OPENXR_INCLUDE})
-  target_link_libraries(dantequest PRIVATE native_app_glue android log vulkan)
-  target_link_options(dantequest PRIVATE -u ANativeActivity_onCreate)
+  if(DANTE_QUEST_GAME)
+    add_library(dantequestgame SHARED
+        src/quest_bridge.cpp
+        src/quest_input.cpp
+        src/quest_xr.cpp
+        src/quest_vk.cpp
+        src/vr_view.cpp)
+    set_target_properties(dantequestgame PROPERTIES OUTPUT_NAME dantequest)
+    target_include_directories(dantequestgame PRIVATE src ${DANTE_OPENXR_INCLUDE})
+    target_link_libraries(dantequestgame PRIVATE android log vulkan dl)
+  else()
+    add_library(dantequest SHARED
+        src/quest_probe.cpp
+        src/quest_xr.cpp
+        src/quest_vk.cpp
+        src/vr_view.cpp)
+    target_include_directories(dantequest PRIVATE src ${DANTE_OPENXR_INCLUDE})
+    target_link_libraries(dantequest PRIVATE native_app_glue android log vulkan)
+    target_link_options(dantequest PRIVATE -u ANativeActivity_onCreate)
+  endif()
 endif()

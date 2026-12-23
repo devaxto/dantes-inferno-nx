@@ -5,3 +5,8 @@ copied here, and no Splatoon or Dante's Inferno game data is included.
 
 SplatQuest is Copyright (c) 2026 PC-PORTERS and Contributors, original work copyright (c) ApfelTeeSaft,
 under the Mozilla Public License 2.0.
+
+The Android game runtime is fetched at build time from Hell's Gate
+(https://github.com/florinp93/hells-gate-recomp) and ReXGlue (https://github.com/rexglue/rexglue-sdk).
+Those trees are not copied into this repository. Hell's Gate had no license file when this port was
+written.
