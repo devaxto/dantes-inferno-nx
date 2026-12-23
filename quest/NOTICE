@@ -1,0 +1,7 @@
+The Quest presentation follows the design of SplatQuest (https://github.com/cpstest-tech/SplatQuest):
+an OpenXR session on its own frame thread, a theater screen for frames that were not rendered from the
+head, and a first-person projection layer once the camera is the head. No SplatQuest source file is
+copied here, and no Splatoon or Dante's Inferno game data is included.
+
+SplatQuest is Copyright (c) 2026 PC-PORTERS and Contributors, original work copyright (c) ApfelTeeSaft,
+under the Mozilla Public License 2.0.

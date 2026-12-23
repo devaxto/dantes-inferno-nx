@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Quest VR probe.** OpenXR presentation for Meta Quest 3 and 3S, following SplatQuest: a theater
+  screen, and first person once a frame is rendered from the head. The probe APK needs no game files.
+  The game itself is not attached yet: that needs a Vulkan frame from the recompiled Title Update 2
+  code and a camera hook. See `quest/README.md`.
+
 - **Fixed the crash when listing DLC installed as plain folders** (`sdk-patches/0013`, issue
   [#3](https://github.com/VasilkovND/dantes-inferno-nx/issues/3), diagnosed by @Codebr0ken):
   `XSUCCEEDED()` is true for `X_ERROR_FILE_NOT_FOUND` (X_RESULT codes carry no NT severity bits),

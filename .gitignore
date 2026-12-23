@@ -23,6 +23,8 @@ build/
 *.nro
 *.nacp
 *.elf
+*.apk
+*.keystore
 *.o
 *.obj
 *.a
